@@ -150,15 +150,15 @@ Choice criteria values can be nested subtrees to walk a taxonomy one level per r
 
 ## Patterns
 
-| Pattern                  | What it does                                                                                         |
-| ------------------------ | ---------------------------------------------------------------------------------------------------- |
-| Speculative fan-out      | Ask everything the decision tree might need in one call; code picks what is relevant.                |
-| Confidence-gated routing | Floor on confidence for any action, then a higher bar for riskier actions.                           |
-| Composite scoring        | One Score per dimension, normalize to 0–1, combine with weights in code.                             |
-| Intent routing           | Classify intent and complexity first, then send to deterministic code, a specialist LLM, or a human. |
+| Pattern                  | What it does                                                                                             |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Speculative fan-out      | Ask everything the decision tree might need in one call; code picks what is relevant.                    |
+| Confidence-gated routing | Floor on confidence for any action, then a higher bar for riskier actions.                               |
+| Composite scoring        | One Score per dimension, normalize to 0–1, combine with weights in code.                                 |
+| Intent routing           | Classify intent and complexity first, then send to deterministic code, a specialist LLM, or a human.     |
 | Screen with a Noul first | One cheap Noul on a small state; run the expensive step (bigger state, LLM, person) only on a clear yes. |
-| Companion Noul           | Pair a Choice with a Noul "does any option fit?"; use the Choice only when the Noul is a clear yes.  |
-| Routing by probability   | Per-action probability thresholds; riskier actions need a higher bar, below it gets its own outcome. |
+| Companion Noul           | Pair a Choice with a Noul "does any option fit?"; use the Choice only when the Noul is a clear yes.      |
+| Routing by probability   | Per-action probability thresholds; riskier actions need a higher bar, below it gets its own outcome.     |
 
 Known weak spots (model jaggedness): literal reading, counting and math, numeric representations (hex colors), date comparison, multi-hop indirection, large irrelevant state, adversarial content in state, instructions that contradict criteria, choice option order (leans toward the first option).
 
