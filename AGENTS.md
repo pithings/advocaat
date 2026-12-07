@@ -5,7 +5,7 @@
 
 ## Docs
 
-- `skills/advocaat/SKILL.md`: agent skill for building with advocaat, mapped from the upstream `typesafe-ai` skill (same sections, primitives rewritten as `ask` tags, TypeSafe API/SDK pages replaced by the README).
+- `skills/advocaat/SKILL.md`: agent skill for building with advocaat, mapped from the upstream `typesafe-ai` skill v0.6.2 (same sections, primitives rewritten as `ask` tags in a "Pick the tag" table, SDK/HTTP examples and API pages replaced by `ask` code and the README, client options and errors folded into the Workflow "Integrate" step). It adds code for the companion Noul, Screen with a Noul first, and Routing by probability patterns from the live docs, and lists the jaggedness weak spots inline. Upstream has no reference files to mirror.
 - `.agents/typesafe.md`: summary of the TypeSafe System One API docs (endpoint, question types, answer shapes, confidence, design rules, patterns, official SDK defaults) and the Vercel AI Gateway evaluation wire protocol.
 
 ## Status
