@@ -222,7 +222,8 @@ const answers = await ask(
   {
     apiKey: "your-api-key",
     baseURL: "https://api.typesafe.ai",
-    model: "jev-latest",
+    model: "jev-1.14.0",
+    longContext: true,
     fetch: globalThis.fetch,
     signal: AbortSignal.timeout(10_000),
     headers: { "X-Request-ID": "triage-123" },
@@ -230,18 +231,25 @@ const answers = await ask(
 );
 ```
 
-| Option     | Description                                              | Default                                                                                         |
-| ---------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `apiKey`   | API key. Required unless set in the environment.         | `TYPESAFE_API_KEY`, else `AI_GATEWAY_API_KEY`, else `VERCEL_OIDC_TOKEN`                         |
-| `baseURL`  | API base URL.                                            | `TYPESAFE_BASE_URL` or `https://api.typesafe.ai`; gateway: `https://ai-gateway.vercel.sh/v4/ai` |
-| `model`    | Model name.                                              | `TYPESAFE_DEFAULT_MODEL` or `jev-latest`; gateway: `typesafe-ai/jev`                            |
-| `provider` | `"typesafe"` (direct) or `"vercel"` (AI Gateway).        | `"vercel"` only when the key comes from a Vercel env variable                                   |
-| `vercel`   | AI Gateway settings, e.g. `{ zeroDataRetention: true }`. | None                                                                                            |
-| `fetch`    | Custom fetch implementation.                             | `globalThis.fetch`                                                                              |
-| `signal`   | `AbortSignal` to cancel the request or set a timeout.    | None                                                                                            |
-| `headers`  | Extra request headers as `Record<string, string>`.       | None                                                                                            |
+| Option        | Description                                              | Default                                                                                         |
+| ------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `apiKey`      | API key. Required unless set in the environment.         | `TYPESAFE_API_KEY`, else `AI_GATEWAY_API_KEY`, else `VERCEL_OIDC_TOKEN`                         |
+| `baseURL`     | API base URL.                                            | `TYPESAFE_BASE_URL` or `https://api.typesafe.ai`; gateway: `https://ai-gateway.vercel.sh/v4/ai` |
+| `model`       | Model name.                                              | `TYPESAFE_DEFAULT_MODEL` or `jev-latest`; gateway: `typesafe-ai/jev`                            |
+| `longContext` | Raise the context limit to 262k tokens. Direct API only. | `false`                                                                                         |
+| `provider`    | `"typesafe"` (direct) or `"vercel"` (AI Gateway).        | `"vercel"` only when the key comes from a Vercel env variable                                   |
+| `vercel`      | AI Gateway settings, e.g. `{ zeroDataRetention: true }`. | None                                                                                            |
+| `fetch`       | Custom fetch implementation.                             | `globalThis.fetch`                                                                              |
+| `signal`      | `AbortSignal` to cancel the request or set a timeout.    | None                                                                                            |
+| `headers`     | Extra request headers as `Record<string, string>`.       | None                                                                                            |
 
 Explicit options take priority over environment values. Environment values are read from `globalThis.process?.env` when available. The client sets the authorization and JSON headers itself. Requests are not retried.
+
+### Models and context limits
+
+`jev-latest` points to the newest stable Jev and `jev-preview` to the newest build. When you tune thresholds against real answers, pin a versioned ID like `jev-1.14.0` so a new release does not shift them.
+
+A request can hold 64k tokens (state plus all questions) and each question 32k (state plus that question). `longContext: true` sends the `TypeSafe-Danger-Zone-Long-Context: true` header, which raises both limits to 262k tokens at the same price; requests are slower and may be less accurate. A header with the same name in `headers` wins. AI Gateway does not support it, so `longContext` throws there.
 
 ### Tag options
 
@@ -315,7 +323,8 @@ To use [Vercel AI Gateway](https://vercel.com/docs/ai-gateway/modalities/evaluat
 - Requests use `https://ai-gateway.vercel.sh/v4/ai` and model `typesafe-ai/jev`.
 - Automatic gateway selection applies when `TYPESAFE_API_KEY` is not set and no explicit `apiKey` is passed.
 - Pass `provider: "vercel"` with an explicit `apiKey` to force the gateway, or `provider: "typesafe"` to opt out.
-- `TYPESAFE_BASE_URL` and `TYPESAFE_DEFAULT_MODEL` are ignored in gateway mode. Use `baseURL` and `model` instead; a bare model name gets the `typesafe-ai/` prefix.
+- `TYPESAFE_BASE_URL` and `TYPESAFE_DEFAULT_MODEL` are ignored in gateway mode. Use `baseURL` and `model` instead; a bare model name gets the `typesafe-ai/` prefix, so `jev-1.14.0` becomes `typesafe-ai/jev-1.14.0`. The gateway has no `jev-latest` or `jev-preview`, so both map to `typesafe-ai/jev`.
+- Gateway models have a 32k token context window, and `longContext` is not supported.
 
 Answers have the same shape. The gateway does not return `confidence`, so it is computed locally from `probabilities`: the top probability rescaled so a flat spread is 0. This matches TypeSafe's own figure for choices and short scores; scores with four or more levels can come out a little lower when neighbouring levels share the mass.
 

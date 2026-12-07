@@ -399,6 +399,20 @@ describe("ask", () => {
     expect(seen.body.questions.input.instructions).toBe("Kind of `input`, again `input`?");
   });
 
+  it("passes longContext through ask and tag options", async () => {
+    const headers: unknown[] = [];
+    const opts = {
+      ...options,
+      longContext: true,
+      fetch: (async (url, init) => (headers.push(init!.headers), fetch(url, init))) as typeof fetch,
+    };
+    await ask("x", { q: "Q?" }, opts);
+    await ask.chance`Q ${{ a: 1 }}?`(undefined, opts);
+    expect(headers).toHaveLength(2);
+    for (const h of headers)
+      expect(h).toMatchObject({ "TypeSafe-Danger-Zone-Long-Context": "true" });
+  });
+
   it("validates limits before sending", async () => {
     const opts = { apiKey: "k", fetch: () => Promise.reject(new Error("no")) };
     await expect(ask(null, { c: choice`c`({ only: null }) }, opts)).rejects.toThrow(/2 to 255/);

@@ -161,10 +161,19 @@ export interface TypeSafeOptions {
   apiKey?: string;
   /** Env: `TYPESAFE_BASE_URL`. Default: `https://api.typesafe.ai` (gateway: `https://ai-gateway.vercel.sh/v4/ai`) */
   baseURL?: string;
-  /** Env: `TYPESAFE_DEFAULT_MODEL`. Default: `jev-latest` (gateway: `typesafe-ai/jev`; bare names get the `typesafe-ai/` prefix) */
+  /**
+   * Env: `TYPESAFE_DEFAULT_MODEL`. Default: `jev-latest` (gateway: `typesafe-ai/jev`).
+   * Pin a versioned ID like `jev-1.14.0` when thresholds are tuned against it.
+   * Gateway: bare names get the `typesafe-ai/` prefix; `jev-latest` and `jev-preview` map to `typesafe-ai/jev`.
+   */
   model?: string;
   /** Where to send requests. Default: `"vercel"` only when the key comes from a Vercel env variable. */
   provider?: "typesafe" | "vercel";
+  /**
+   * Raises the context limit from 64k tokens per request and 32k per question to 262k for both.
+   * Sends `TypeSafe-Danger-Zone-Long-Context: true`; slower and may be less accurate. Throws through AI Gateway.
+   */
+  longContext?: boolean;
   /** Vercel AI Gateway settings, sent as `providerOptions.gateway`. */
   vercel?: { zeroDataRetention?: boolean };
   /** Custom fetch implementation; defaults to `globalThis.fetch`. */
@@ -221,6 +230,8 @@ export function typesafe(options: TypeSafeOptions = {}) {
   const model =
     options.model ??
     (gateway ? "typesafe-ai/jev" : (env("TYPESAFE_DEFAULT_MODEL") ?? "jev-latest"));
+  if (gateway && options.longContext)
+    throw new TypeError("`longContext` is not available through AI Gateway.");
   const fetch = options.fetch ?? globalThis.fetch;
 
   async function request<T>(
@@ -262,9 +273,20 @@ export function typesafe(options: TypeSafeOptions = {}) {
       }
       const name = req.model ?? model;
       if (!gateway) {
-        return request<SystemOneResult<Q>>("POST", "/v1/systemone", { ...req, model: name }, init);
+        const headers = options.longContext
+          ? { "TypeSafe-Danger-Zone-Long-Context": "true", ...init?.headers }
+          : init?.headers;
+        return request<SystemOneResult<Q>>(
+          "POST",
+          "/v1/systemone",
+          { ...req, model: name },
+          { ...init, headers },
+        );
       }
-      const id = name.includes("/") ? name : `typesafe-ai/${name}`;
+      // The gateway has no `jev-latest` or `jev-preview` IDs; its alias is `typesafe-ai/jev`.
+      const id = name.includes("/")
+        ? name
+        : `typesafe-ai/${name.replace(/^jev-(latest|preview)$/, "jev")}`;
       return request<GatewayResult>("POST", "/evaluation-model", toGateway(req, options.vercel), {
         ...init,
         headers: {

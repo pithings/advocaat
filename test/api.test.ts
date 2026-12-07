@@ -244,6 +244,48 @@ describe("typesafe api", () => {
     });
   });
 
+  it("sends the long context header when enabled", async () => {
+    const headers: Record<string, string>[] = [];
+    const fetch: typeof globalThis.fetch = async (_url, init) => {
+      headers.push(init!.headers as Record<string, string>);
+      return json({ model: "m", answers: {}, usage: { input_tokens: 0, output_tokens: 0 } });
+    };
+    const req = { state: null, questions: { q: noul() } };
+    const client = typesafe({ apiKey: "k", longContext: true, fetch });
+    await client.systemOne(req);
+    await client.systemOne(req, { headers: { "TypeSafe-Danger-Zone-Long-Context": "false" } });
+    await typesafe({ apiKey: "k", fetch }).systemOne(req);
+    expect(headers[0]).toMatchObject({
+      "TypeSafe-Danger-Zone-Long-Context": "true",
+      Authorization: "Bearer k",
+    });
+    expect(headers[1]!["TypeSafe-Danger-Zone-Long-Context"]).toBe("false");
+    expect(headers[2]).not.toHaveProperty("TypeSafe-Danger-Zone-Long-Context");
+    expect(() => typesafe({ apiKey: "k", provider: "vercel", longContext: true })).toThrow(
+      /longContext/,
+    );
+  });
+
+  it("maps jev aliases to the gateway model ID", async () => {
+    const ids: string[] = [];
+    const client = typesafe({
+      apiKey: "gw-key",
+      provider: "vercel",
+      fetch: async (_url, init) => {
+        ids.push((init!.headers as Record<string, string>)["ai-model-id"]!);
+        return json({ answers: {} });
+      },
+    });
+    for (const model of ["jev-latest", "jev-preview", "jev-1.14.0", "typesafe-ai/jev-latest"])
+      await client.systemOne({ state: "x", questions: { q: noul("Q?") }, model });
+    expect(ids).toEqual([
+      "typesafe-ai/jev",
+      "typesafe-ai/jev",
+      "typesafe-ai/jev-1.14.0",
+      "typesafe-ai/jev-latest",
+    ]);
+  });
+
   it("validates questions before sending", () => {
     const client = typesafe({ apiKey: "k", fetch: () => Promise.reject(new Error("no")) });
     expect(() => client.systemOne({ state: null, questions: {} })).toThrow(/at least one/i);
