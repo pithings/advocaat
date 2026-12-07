@@ -1,11 +1,24 @@
 # TypeSafe System One API
 
-Summary of https://docs.typesafe.ai/ (fetched 2026-09-16). Full index: https://docs.typesafe.ai/llms.txt. Each page is also available as Markdown by adding `.md` to its path.
+Summary of https://docs.typesafe.ai/ (fetched 2026-09-16, updated 2026-12-07 against OpenAPI 0.2.0). Full index: https://docs.typesafe.ai/llms.txt. Each page is also available as Markdown by adding `.md` to its path. Exact schemas: https://api.typesafe.ai/openapi.json.
 
 ## What it is
 
 - **System One** models make fast, structured decisions for software. They do not generate text. Send a `state` and a map of typed `questions`; get typed `answers` with probabilities back.
 - **Jev** (`jev-latest`) is the flagship model and the SDK default.
+
+## Models
+
+| Model ID     | Released   | Input        | Question types           |
+| ------------ | ---------- | ------------ | ------------------------ |
+| `jev-1.14.0` | 2026-10-14 | text, images | noul, choice, score, box |
+| `jev-1.13.0` | 2026-09-15 | text, images | noul, choice, score      |
+
+- Aliases: `jev-latest` (newest stable, now `jev-1.14.0`) and `jev-preview` (newest build, official or not; currently the same). The response `model` field gives the versioned ID that answered. Pin a versioned ID when thresholds are tuned against it. `GET /v1/models` lists only the aliases; versioned IDs are accepted anyway.
+- 1.14 also improved multilingual support.
+- Price $0.042 per million input tokens; output tokens are free; images are billed as input tokens.
+- Context: 64k tokens per request (state + all questions) and 32k per question (state + one question). No limit on question count. Header `TypeSafe-Danger-Zone-Long-Context: true` raises both to 262k at the same price (slower, may be less accurate).
+- Rate limits per organization in tokens/s and requests/s; `429` with optional `retry-after`.
 - Trained with **RLCD** (reinforcement learning for calibrated decisions): probabilities are calibrated across many predictions (0.8 ≈ right 80% of the time), not a guarantee per answer.
 - Most queries complete in about 100 ms. Every question in a request is evaluated in parallel and in isolation, so adding questions barely changes latency and does not cause context rot.
 
@@ -29,9 +42,11 @@ Response body: `{ model, answers: map<id, Answer>, usage: { input_tokens, output
 
 Other endpoint: `GET /v1/models` lists `ModelCard { name, description, release_date }`.
 
-Errors: `401` bad key, `422` validation (body names the field), `429` rate limit, `529` overloaded. Retry 429/529 with exponential backoff.
+Errors: `400` request rule broken (or `max_tokens_exceeded` over context length, or images not turned on / image rejected), `401` bad key, `413` body over 32 MiB or an image limit, `415` unsupported `Content-Encoding`, `422` validation (body names the field), `429` rate limit, `529` overloaded. Retry 429/529 with exponential backoff.
 
-Token budget per request is ~32,000 tokens (~150k chars), shared by state and questions.
+Request rules: body at most 32 MiB, UTF-8 JSON without BOM, at most 64 nesting levels in each of `state`, `instructions`, `criteria`, finite numbers only (`NaN`, `Infinity`, `1e400` rejected; send big IDs as strings). Bodies may be compressed with `Content-Encoding: gzip`/`x-gzip` or `zstd` (one layer, zstd window ≤ 8 MiB); the 32 MiB limit applies before and after.
+
+The OpenAPI schema accepts choice 1–255 options and score 1–10 levels, and `instructions` is optional on every type; the docs still recommend at least two levels.
 
 ## Question types (primitives)
 
@@ -96,9 +111,18 @@ Example response:
 }
 ```
 
+## Images and Box (Jev 1.13+ / 1.14+, experimental "dreamer-ready")
+
+- Every request with an image or a Box question needs the header `TypeSafe-Danger-Zone-Images: true`, else `400`.
+- Top-level `assets: map<reference, Asset>`. Write the reference string anywhere in `state`, `instructions` or `criteria` values (whole value or mid-sentence); the model sees the image there. Object keys are never replaced. Every asset must be referenced (`400` otherwise). Each use adds the image again. Use a fresh UUID per image as the reference (≤ 1,024 bytes each, ≤ 64 KiB total). Answers (e.g. `legend`) contain the reference, not the image.
+- `Asset`: `{ type?: "image", format: "png" | "jpg" | "jpeg", data_base64 }` (standard base64, padded, no `data:` prefix) or, in a `multipart/form-data` request, `{ type?: "image", part: "<file part name>" }`. Multipart: first part `request` (JSON), then one file part per asset (`image/png`, `image/jpeg`, `image/jpg`, `application/octet-stream` or none). Multipart is recommended (base64 adds ~33% toward the 32 MiB limit).
+- Limits: PNG/JPEG stills, ≤ 16 MiB each, each side 280–1568 px, area 78,400–2,458,624 px; never resized; EXIF stripped and orientation ignored. All processed images ≤ 32 MiB; expanded request ≤ 32 MiB. One bad image fails the whole request.
+- Box question: `{ type: "box", instructions }`, no criteria. Answer `{ type: "box", box: { top, bottom, left, right }, confidence: number | null }`, edges as 0–1 fractions from the top-left. Always returns a box: pair it with a Noul "is X in `photo`?". One target per question.
+- JS SDK 0.7.0: `image(bytes | Blob)`, `Image.fromBase64`, `withAssets` template tag (and `withAssets.join`) to put images inside text, or named `assets`; zstd body compression ≥ 1 KiB by default (`compression: false` to disable); requires Node 22.
+
 ## Confidence
 
-- Only Choice and Score answers carry `confidence` (0–1). It is a statistic derived from the shape of `probabilities`: one peak = high, flat = low. You can compute your own measure from `probabilities` instead.
+- Choice, Score and Box answers carry `confidence` (0–1). It is a statistic derived from the shape of `probabilities`: one peak = high, flat = low. You can compute your own measure from `probabilities` instead.
 - Low confidence on a Choice: no clear winner. On a Score: levels overlap, the question measures more than one thing, or the state lacks information.
 - Use three bands: high → act; medium → confirm / flag; low → route to a human or another system. Thresholds scale with risk: a read-only action can act at 0.6, a destructive one may need > 0.85. Start conservative and tune on your own data.
 - If you only want the best option, take the top `choice`; you do not need a threshold. If you have a statistical algorithm in mind, use `probabilities` rather than `confidence`.
@@ -132,6 +156,11 @@ Choice criteria values can be nested subtrees to walk a taxonomy one level per r
 | Confidence-gated routing | Floor on confidence for any action, then a higher bar for riskier actions.                           |
 | Composite scoring        | One Score per dimension, normalize to 0–1, combine with weights in code.                             |
 | Intent routing           | Classify intent and complexity first, then send to deterministic code, a specialist LLM, or a human. |
+| Screen with a Noul first | One cheap Noul on a small state; run the expensive step (bigger state, LLM, person) only on a clear yes. |
+| Companion Noul           | Pair a Choice with a Noul "does any option fit?"; use the Choice only when the Noul is a clear yes.  |
+| Routing by probability   | Per-action probability thresholds; riskier actions need a higher bar, below it gets its own outcome. |
+
+Known weak spots (model jaggedness): literal reading, counting and math, numeric representations (hex colors), date comparison, multi-hop indirection, large irrelevant state, adversarial content in state, instructions that contradict criteria, choice option order (leans toward the first option).
 
 Cookbooks (https://docs.typesafe.ai/cookbooks/…) cover parallel questions (13 questions in one call: ~12x cheaper, ~10x faster), re-ranking, line-by-line semantic search, structure recovery, function calling, skill suggestion, entity alignment, RAG passage filtering, citation checks, LLM guardrails, extraction cascades, date and pre-parsed value extraction, hierarchical classification with beam search, and self-consistency checks.
 
@@ -160,6 +189,8 @@ ai-model-id: typesafe-ai/jev
 Body: `{ state, questions, providerOptions?: { gateway: { zeroDataRetention: true } } }`. Same question shapes as System One, except yes/no is `type: "boolean"`, and `state`/`instructions` must not be null (`criteria` may be omitted, its values may be null). No `model` in the body.
 
 Response: `{ answers, usage?: { inputTokens, outputTokens }, rounding?, warnings?, providerMetadata? }` with answers `{ type: "boolean", probability }`, `{ type: "choice", choice, probabilities? }`, `{ type: "score", score, probabilities? }`. No `confidence`, `legend`, or `model`. No models endpoint; see https://vercel.com/ai-gateway/models?capabilities=evaluation. Billed per token through the gateway; OIDC (`VERCEL_OIDC_TOKEN` as the bearer token, `ai-gateway-auth-method: oidc`) is the SDK fallback when no key is set; the SDK also refreshes it in dev via `@vercel/oidc`, which this client skips.
+
+Gateway model IDs (2026-12-07): `typesafe-ai/jev` (text only), `typesafe-ai/jev-1.13.0` and `typesafe-ai/jev-1.14.0` (text and image), all with a 32k context window. There is no `typesafe-ai/jev-latest`. How images or Box travel over the gateway protocol is not documented.
 
 Confidence is not returned. Fitting against the direct API (2026-09-17, 43 samples) gives `(max(p) − 1/n) / (1 − 1/n)` with MAE 0.02: exact for choice and 3-level score answers; 4-level scores with mass on neighbouring levels come out up to 0.15 low. `1 − normalized entropy` was 0.11 too low on average.
 
