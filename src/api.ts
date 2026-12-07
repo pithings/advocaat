@@ -174,6 +174,8 @@ export interface TypeSafeOptions {
    * Sends `TypeSafe-Danger-Zone-Long-Context: true`; slower and may be less accurate. Throws through AI Gateway.
    */
   longContext?: boolean;
+  /** Gzips request bodies of 1 KiB or more. Default: `true` when `CompressionStream` exists. Never through AI Gateway. */
+  compress?: boolean;
   /** Vercel AI Gateway settings, sent as `providerOptions.gateway`. */
   vercel?: { zeroDataRetention?: boolean };
   /** Custom fetch implementation; defaults to `globalThis.fetch`. */
@@ -233,6 +235,8 @@ export function typesafe(options: TypeSafeOptions = {}) {
   if (gateway && options.longContext)
     throw new TypeError("`longContext` is not available through AI Gateway.");
   const fetch = options.fetch ?? globalThis.fetch;
+  const compress =
+    !gateway && options.compress !== false && typeof globalThis.CompressionStream === "function";
 
   async function request<T>(
     method: string,
@@ -240,17 +244,22 @@ export function typesafe(options: TypeSafeOptions = {}) {
     body?: unknown,
     init: RequestOptions = {},
   ) {
-    const res = await fetch(baseURL + path, {
-      method,
-      signal: init.signal,
-      headers: {
-        ...init.headers,
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json",
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    const headers: Record<string, string> = {
+      ...init.headers,
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+    };
+    let data: string | ArrayBuffer | undefined;
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      data = stringify(body);
+      if (compress && data.length >= 1024) {
+        const gzip = new Response(data).body!.pipeThrough(new CompressionStream("gzip"));
+        data = await new Response(gzip).arrayBuffer();
+        headers["Content-Encoding"] = "gzip";
+      }
+    }
+    const res = await fetch(baseURL + path, { method, signal: init.signal, headers, body: data });
     const parsed = await parse(res);
     if (!res.ok)
       throw new APIError(
@@ -388,6 +397,27 @@ function confidenceOf(probabilities: number[]): number {
   if (n < 2) return 0;
   const c = (Math.max(...probabilities) - 1 / n) / (1 - 1 / n);
   return Math.max(0, Math.round(c * 100) / 100);
+}
+
+// The API rejects non-finite numbers, and JSON.stringify would silently turn them into null.
+function stringify(body: unknown): string {
+  return JSON.stringify(body, function (key, value) {
+    if (typeof value === "number" && !Number.isFinite(value))
+      throw new TypeError(
+        `Expected a finite number at ${pathTo(body, this) ?? ""}${key}, got ${value}.`,
+      );
+    return value;
+  });
+}
+
+// Only runs on error, so the happy path pays nothing for paths.
+function pathTo(node: unknown, target: unknown, path = ""): string | undefined {
+  if (node === target) return path;
+  if (typeof node !== "object" || node === null) return;
+  for (const [key, value] of Object.entries(node)) {
+    const found = pathTo(value, target, `${path}${key}.`);
+    if (found !== undefined) return found;
+  }
 }
 
 // Optional: only runtimes with a Node-style `process.env` provide values. Blank values count as unset.

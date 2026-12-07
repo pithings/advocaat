@@ -237,13 +237,14 @@ const answers = await ask(
 | `baseURL`     | API base URL.                                            | `TYPESAFE_BASE_URL` or `https://api.typesafe.ai`; gateway: `https://ai-gateway.vercel.sh/v4/ai` |
 | `model`       | Model name.                                              | `TYPESAFE_DEFAULT_MODEL` or `jev-latest`; gateway: `typesafe-ai/jev`                            |
 | `longContext` | Raise the context limit to 262k tokens. Direct API only. | `false`                                                                                         |
+| `compress`    | Gzip request bodies of 1 KiB or more. Direct API only.   | `true` when `CompressionStream` exists                                                          |
 | `provider`    | `"typesafe"` (direct) or `"vercel"` (AI Gateway).        | `"vercel"` only when the key comes from a Vercel env variable                                   |
 | `vercel`      | AI Gateway settings, e.g. `{ zeroDataRetention: true }`. | None                                                                                            |
 | `fetch`       | Custom fetch implementation.                             | `globalThis.fetch`                                                                              |
 | `signal`      | `AbortSignal` to cancel the request or set a timeout.    | None                                                                                            |
 | `headers`     | Extra request headers as `Record<string, string>`.       | None                                                                                            |
 
-Explicit options take priority over environment values. Environment values are read from `globalThis.process?.env` when available. The client sets the authorization and JSON headers itself. Requests are not retried.
+Explicit options take priority over environment values. Environment values are read from `globalThis.process?.env` when available. The client sets the authorization and JSON headers itself. Requests are not retried. Numbers in the request must be finite: `NaN` or `Infinity` anywhere throws a `TypeError` naming its path before anything is sent, since JSON would turn them into `null`.
 
 ### Models and context limits
 

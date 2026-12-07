@@ -266,6 +266,49 @@ describe("typesafe api", () => {
     );
   });
 
+  it("gzips large bodies for the TypeSafe API only", async () => {
+    const sent: RequestInit[] = [];
+    const fetch: typeof globalThis.fetch = async (_url, init) => {
+      sent.push(init!);
+      return json({ model: "m", answers: {}, usage: { input_tokens: 0, output_tokens: 0 } });
+    };
+    const big = { state: "x".repeat(2000), questions: { q: noul("Q?") } };
+    const small = { state: "x", questions: { q: noul("Q?") } };
+    await typesafe({ apiKey: "k", fetch }).systemOne(big);
+    await typesafe({ apiKey: "k", fetch }).systemOne(small);
+    await typesafe({ apiKey: "k", fetch, compress: false }).systemOne(big);
+    await typesafe({ apiKey: "k", fetch, provider: "vercel" }).systemOne(big);
+
+    const encoding = sent.map((i) => (i.headers as Record<string, string>)["Content-Encoding"]);
+    expect(encoding).toEqual(["gzip", undefined, undefined, undefined]);
+    expect((sent[0]!.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    const body = sent[0]!.body as ArrayBuffer;
+    expect(body.byteLength).toBeLessThan(1000);
+    const text = await new Response(
+      new Response(body).body!.pipeThrough(new DecompressionStream("gzip")),
+    ).text();
+    expect(JSON.parse(text)).toEqual({ ...big, model: "jev-latest" });
+    expect(typeof sent[1]!.body).toBe("string");
+    expect(typeof sent[2]!.body).toBe("string");
+    expect(typeof sent[3]!.body).toBe("string");
+  });
+
+  it("rejects non-finite numbers before sending", async () => {
+    const fetch = () => Promise.reject(new Error("no"));
+    const client = typesafe({ apiKey: "k", fetch });
+    const q = { q: noul("Q?") };
+    await expect(
+      client.systemOne({ state: { items: [{ price: NaN }] }, questions: q }),
+    ).rejects.toThrow("Expected a finite number at state.items.0.price, got NaN.");
+    await expect(
+      client.systemOne({ state: null, questions: { q: noul({ limit: -Infinity }) } }),
+    ).rejects.toThrow(/questions\.q\.instructions\.limit, got -Infinity/);
+    const gateway = typesafe({ apiKey: "k", provider: "vercel", fetch });
+    await expect(gateway.systemOne({ state: [1, Infinity], questions: q })).rejects.toThrow(
+      /state\.1, got Infinity/,
+    );
+  });
+
   it("maps jev aliases to the gateway model ID", async () => {
     const ids: string[] = [];
     const client = typesafe({
