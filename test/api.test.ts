@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { APIError, choice, noul, score, typesafe } from "../src/api.ts";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import { APIError, box, choice, noul, score, typesafe } from "../src/api.ts";
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
@@ -307,6 +307,124 @@ describe("typesafe api", () => {
     await expect(gateway.systemOne({ state: [1, Infinity], questions: q })).rejects.toThrow(
       /state\.1, got Infinity/,
     );
+  });
+
+  it("uploads images as multipart parts referenced in the request", async () => {
+    const sent: RequestInit[] = [];
+    const client = typesafe({
+      apiKey: "k",
+      fetch: async (_url, init) => {
+        sent.push(init!);
+        return json({
+          model: "m",
+          answers: {
+            mug: {
+              type: "box",
+              box: { top: 0.2, bottom: 0.6, left: 0.1, right: 0.5 },
+              confidence: 0.9,
+            },
+            gesture: { type: "choice", choice: "fist", confidence: 0.5, probabilities: {} },
+          },
+          usage: { input_tokens: 0, output_tokens: 0 },
+        });
+      },
+    });
+    const photo = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+    const thumb = new Uint8Array([4, 5]);
+    // A Node.js Buffer has `toJSON`; the image is still found.
+    class Buffer extends Uint8Array {
+      toJSON() {
+        return { type: "Buffer" };
+      }
+    }
+    const fist = new Buffer([6]);
+    const { answers } = await client.systemOne({
+      state: { photo, again: photo, long: "x".repeat(2000) },
+      questions: {
+        mug: box(["the mug in `photo`, like", thumb]),
+        gesture: choice("Gesture?", { thumbs_up: thumb, fist: { examples: [fist] } }),
+      },
+    });
+    expectTypeOf(answers.mug.box.top).toEqualTypeOf<number>();
+    expectTypeOf(answers.mug.confidence).toEqualTypeOf<number | null>();
+    expectTypeOf(answers.gesture.choice).toEqualTypeOf<"thumbs_up" | "fist">();
+
+    const init = sent[0]!;
+    const headers = init.headers as Record<string, string>;
+    expect(headers["TypeSafe-Danger-Zone-Images"]).toBe("true");
+    expect(headers).not.toHaveProperty("Content-Type");
+    expect(headers).not.toHaveProperty("Content-Encoding");
+    const form = init.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    const names = [...form.keys()];
+    expect(names).toHaveLength(4);
+    expect(names[0]).toBe("request");
+    const request = form.get("request") as Blob;
+    expect(request.type).toBe("application/json");
+    const body = JSON.parse(await request.text());
+    const [p, t, f] = names.slice(1);
+    expect(body.state).toEqual({ photo: p, again: p, long: "x".repeat(2000) });
+    expect(body.questions).toEqual({
+      mug: { type: "box", instructions: ["the mug in `photo`, like", t] },
+      gesture: {
+        type: "choice",
+        instructions: "Gesture?",
+        criteria: { thumbs_up: t, fist: { examples: [f] } },
+      },
+    });
+    expect(body.assets).toEqual({
+      [p!]: { type: "image", part: p },
+      [t!]: { type: "image", part: t },
+      [f!]: { type: "image", part: f },
+    });
+    expect(p).toMatch(/^[\da-f]{8}-[\da-f]{4}-/);
+    expect(new Uint8Array(await (form.get(p!) as Blob).arrayBuffer())).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+    expect((form.get(p!) as Blob).type).toBe("image/png");
+    expect(new Uint8Array(await (form.get(t!) as Blob).arrayBuffer())).toEqual(thumb);
+    expect(new Uint8Array(await (form.get(f!) as Blob).arrayBuffer())).toEqual(new Uint8Array([6]));
+  });
+
+  it("sends the images header for box questions and keeps JSON without images", async () => {
+    const sent: RequestInit[] = [];
+    const fetch: typeof globalThis.fetch = async (_url, init) => {
+      sent.push(init!);
+      return json({ model: "m", answers: {}, usage: { input_tokens: 0, output_tokens: 0 } });
+    };
+    const client = typesafe({ apiKey: "k", fetch });
+    await client.systemOne({ state: "a3f1-photo", questions: { mug: box("the mug") } });
+    await client.systemOne(
+      { state: "x", questions: { mug: box("the mug") } },
+      { headers: { "TypeSafe-Danger-Zone-Images": "false" } },
+    );
+    await client.systemOne({ state: "x", questions: { q: noul("Q?") } });
+    const headers = sent.map((i) => i.headers as Record<string, string>);
+    expect(headers[0]).toMatchObject({
+      "TypeSafe-Danger-Zone-Images": "true",
+      "Content-Type": "application/json",
+    });
+    expect(headers[1]!["TypeSafe-Danger-Zone-Images"]).toBe("false");
+    expect(headers[2]).not.toHaveProperty("TypeSafe-Danger-Zone-Images");
+    expect(JSON.parse(sent[0]!.body as string)).toEqual({
+      state: "a3f1-photo",
+      questions: { mug: { type: "box", instructions: "the mug" } },
+      model: "jev-latest",
+    });
+  });
+
+  it("rejects images and box questions through AI Gateway", async () => {
+    const gateway = typesafe({
+      apiKey: "k",
+      provider: "vercel",
+      fetch: () => Promise.reject(new Error("no")),
+    });
+    expect(() => gateway.systemOne({ state: null, questions: { mug: box("the mug") } })).toThrow(
+      /Box questions are not available/,
+    );
+    await expect(
+      gateway.systemOne({ state: new Blob([]), questions: { q: noul("Q?") } }),
+    ).rejects.toThrow(/Images are not available/);
   });
 
   it("maps jev aliases to the gateway model ID", async () => {

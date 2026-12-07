@@ -2,11 +2,14 @@
 // Wire format mirrors github.com/typesafe-ai/typesafe-sdk-js without retries or logging.
 // Can also speak the Vercel AI Gateway evaluation protocol (what `@ai-sdk/gateway` sends).
 
-/** A JSON-serializable value. */
-export type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+/** PNG or JPEG bytes, uploaded as a file part and referenced where the value stands. */
+export type Image = Blob | Uint8Array;
 
-/** Text, a JSON object or array, or `null` for state, instructions, and criteria. */
-export type Entry = string | Json[] | { [key: string]: Json } | null;
+/** A JSON-serializable value, or an image. */
+export type Json = string | number | boolean | null | Image | Json[] | { [key: string]: Json };
+
+/** Text, an image, a JSON object or array, or `null` for state, instructions, and criteria. */
+export type Entry = string | Image | Json[] | { [key: string]: Json } | null;
 
 // --- questions ---
 
@@ -43,8 +46,15 @@ export interface ScoreQuestion<T extends ScoreCriteria = ScoreCriteria> {
   criteria: T;
 }
 
+/** A question that locates one target in an image of the request. Needs Jev 1.14. */
+export interface BoxQuestion {
+  type: "box";
+  /** What to find and in which image, e.g. "the coffee mug in `photo`". */
+  instructions?: Entry;
+}
+
 /** A supported evaluation question. */
-export type Question = NoulQuestion | ChoiceQuestion | ScoreQuestion;
+export type Question = NoulQuestion | ChoiceQuestion | ScoreQuestion | BoxQuestion;
 
 /** Named questions evaluated together against the same state. */
 export type Questions = { [name: string]: Question };
@@ -75,6 +85,8 @@ export const score = <const T extends ScoreCriteria>(
   instructions,
   criteria,
 });
+
+export const box = (instructions: Entry): BoxQuestion => ({ type: "box", instructions });
 
 // --- answers ---
 
@@ -114,6 +126,20 @@ export interface ScoreAnswer<T extends ScoreCriteria = ScoreCriteria> {
   readonly probabilities: { readonly [score in ScoreOf<T>]: number };
 }
 
+/** Where the target is; always a box, even when the target is missing. */
+export interface BoxAnswer {
+  readonly type: "box";
+  /** Edges as fractions of the image height (top, bottom) and width (left, right), from its top-left corner. */
+  readonly box: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  /** From zero to one; `null` when the model gives none. */
+  readonly confidence: number | null;
+}
+
 /** The answer type inferred from a question and its criteria. */
 export type AnswerFor<T extends Question> = T extends NoulQuestion
   ? NoulAnswer
@@ -121,7 +147,9 @@ export type AnswerFor<T extends Question> = T extends NoulQuestion
     ? ScoreAnswer<S>
     : T extends ChoiceQuestion<infer C>
       ? ChoiceAnswer<C>
-      : never;
+      : T extends BoxQuestion
+        ? BoxAnswer
+        : never;
 
 /** Shared state and questions, with an optional model override. */
 export interface SystemOneRequest<Q extends Questions = Questions> {
@@ -241,7 +269,7 @@ export function typesafe(options: TypeSafeOptions = {}) {
   async function request<T>(
     method: string,
     path: string,
-    body?: unknown,
+    body?: object,
     init: RequestOptions = {},
   ) {
     const headers: Record<string, string> = {
@@ -249,10 +277,13 @@ export function typesafe(options: TypeSafeOptions = {}) {
       Authorization: `Bearer ${apiKey}`,
       Accept: "application/json",
     };
-    let data: string | ArrayBuffer | undefined;
-    if (body !== undefined) {
+    let data: string | ArrayBuffer | FormData | undefined =
+      body === undefined ? undefined : encode(body);
+    if (data instanceof FormData) {
+      if (gateway) throw new TypeError("Images are not available through AI Gateway.");
+      headers[IMAGES] ??= "true";
+    } else if (data !== undefined) {
       headers["Content-Type"] = "application/json";
-      data = stringify(body);
       if (compress && data.length >= 1024) {
         const gzip = new Response(data).body!.pipeThrough(new CompressionStream("gzip"));
         data = await new Response(gzip).arrayBuffer();
@@ -279,12 +310,16 @@ export function typesafe(options: TypeSafeOptions = {}) {
           throw new TypeError(`Score question "${name}" needs 2 to 10 levels.`);
         if (q.type === "choice" && !within(Object.keys(q.criteria ?? {}), 2, 255))
           throw new TypeError(`Choice question "${name}" needs 2 to 255 options.`);
+        if (q.type === "box" && gateway)
+          throw new TypeError("Box questions are not available through AI Gateway.");
       }
       const name = req.model ?? model;
       if (!gateway) {
-        const headers = options.longContext
-          ? { "TypeSafe-Danger-Zone-Long-Context": "true", ...init?.headers }
-          : init?.headers;
+        const headers = {
+          ...(options.longContext && { "TypeSafe-Danger-Zone-Long-Context": "true" }),
+          ...(Object.values(req.questions).some((q) => q.type === "box") && { [IMAGES]: "true" }),
+          ...init?.headers,
+        };
         return request<SystemOneResult<Q>>(
           "POST",
           "/v1/systemone",
@@ -349,7 +384,7 @@ function toGateway(req: SystemOneRequest, vercel?: TypeSafeOptions["vercel"]) {
     questions[name] = {
       type: q.type === "noul" ? "boolean" : q.type,
       instructions: q.instructions ?? "",
-      criteria: q.criteria ?? undefined,
+      criteria: q.type === "box" ? undefined : (q.criteria ?? undefined),
     };
   }
   return {
@@ -399,21 +434,47 @@ function confidenceOf(probabilities: number[]): number {
   return Math.max(0, Math.round(c * 100) / 100);
 }
 
+const IMAGES = "TypeSafe-Danger-Zone-Images";
+
+export const isImage = (value: unknown): value is Image =>
+  value instanceof Blob || value instanceof Uint8Array;
+
+// JSON, or with images a multipart form: the JSON as `request`, then one file part per distinct image.
+// Each image is replaced by a fresh reference, listed in `assets` (serialized last, so filled by then).
 // The API rejects non-finite numbers, and JSON.stringify would silently turn them into null.
-function stringify(body: unknown): string {
-  return JSON.stringify(body, function (key, value) {
+function encode(body: object): string | FormData {
+  const images = new Map<Image, string>();
+  const assets: Record<string, { type: "image"; part: string }> = {};
+  const json = JSON.stringify({ ...body, assets }, function (key, value) {
+    // The raw value, since a Node.js Buffer would already be turned into JSON by `toJSON`.
+    const raw: unknown = this[key];
+    if (isImage(raw)) {
+      let ref = images.get(raw);
+      if (ref === undefined) {
+        images.set(raw, (ref = crypto.randomUUID()));
+        assets[ref] = { type: "image", part: ref };
+      }
+      return ref;
+    }
+    if (value === assets && images.size === 0) return undefined;
     if (typeof value === "number" && !Number.isFinite(value))
       throw new TypeError(
         `Expected a finite number at ${pathTo(body, this) ?? ""}${key}, got ${value}.`,
       );
     return value;
   });
+  if (images.size === 0) return json;
+  const form = new FormData();
+  form.append("request", new Blob([json], { type: "application/json" }));
+  for (const [image, ref] of images)
+    form.append(ref, image instanceof Blob ? image : new Blob([image as Uint8Array<ArrayBuffer>]));
+  return form;
 }
 
 // Only runs on error, so the happy path pays nothing for paths.
 function pathTo(node: unknown, target: unknown, path = ""): string | undefined {
   if (node === target) return path;
-  if (typeof node !== "object" || node === null) return;
+  if (typeof node !== "object" || node === null || isImage(node)) return;
   for (const [key, value] of Object.entries(node)) {
     const found = pathTo(value, target, `${path}${key}.`);
     if (found !== undefined) return found;

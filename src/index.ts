@@ -1,4 +1,4 @@
-export { ask, askIf, askSwitch, chance, choice, score } from "./ask.ts";
+export { ask, askIf, askSwitch, box, chance, choice, score } from "./ask.ts";
 export type {
   Answer,
   Answers,

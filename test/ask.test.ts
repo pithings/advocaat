@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { ask, askSwitch, chance, choice, score } from "../src/index.ts";
+import type { BoxAnswer } from "../src/index.ts";
+import { ask, askSwitch, box, chance, choice, score } from "../src/index.ts";
 
 // With TYPESAFE_API_KEY set, requests go to the real API and only answer shapes are checked.
 const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env;
@@ -16,6 +17,7 @@ const mock = {
     probabilities: { bug: 0.8, other: 0.2 },
   },
   score: { type: "score", score: 1.5, confidence: 0.7, legend: {}, probabilities: {} },
+  box: { type: "box", box: { top: 0.25, bottom: 0.82, left: 0.44, right: 0.84 }, confidence: 0.92 },
   severity: {
     type: "score",
     score: 1.5,
@@ -25,9 +27,11 @@ const mock = {
   },
 };
 
-let seen: { url: string; body: any };
+let seen: { url: string; body: any; form?: FormData };
 const fetch: typeof globalThis.fetch = async (url, init) => {
-  seen = { url: String(url), body: JSON.parse(init!.body as string) };
+  const form = init!.body instanceof FormData ? init!.body : undefined;
+  const text = form ? await (form.get("request") as Blob).text() : (init!.body as string);
+  seen = { url: String(url), body: JSON.parse(text), form };
   if (live) return globalThis.fetch(url, init);
   // The API answers only the questions it was asked, by name or else by type.
   const answers = Object.fromEntries(
@@ -411,6 +415,71 @@ describe("ask", () => {
     expect(headers).toHaveLength(2);
     for (const h of headers)
       expect(h).toMatchObject({ "TypeSafe-Danger-Zone-Long-Context": "true" });
+  });
+
+  it.skipIf(live)("ask.box sends an interpolated image once as input", async () => {
+    const photo = new Blob([new Uint8Array([1, 2])], { type: "image/png" });
+    const mug = await ask.box(options)`the mug in ${photo}`;
+    expect(seen.form).toBeInstanceOf(FormData);
+    const ref = seen.body.state.input;
+    expect(seen.body.assets).toEqual({ [ref]: { type: "image", part: ref } });
+    expect(seen.body.questions).toEqual({
+      input: { type: "box", instructions: "the mug in `input`" },
+    });
+    expect(mug).toEqual(mock.box);
+    expectTypeOf(mug.box.left).toEqualTypeOf<number>();
+    expectTypeOf(mug.confidence).toEqualTypeOf<number | null>();
+    expect(box`the mug in ${photo}`).toEqual({ type: "box", instructions: "the mug in `input`" });
+
+    // A shared image goes into `input` once; the plain state stays alongside it.
+    const result = await ask(
+      { kitchen: "Home" },
+      {
+        mug: ask.box`the mug in ${photo}`,
+        cup: ask.if`Is there a cup in ${photo}?`,
+        kind: ask.choice`What is in ${photo}, next to ${{ label: "x" }}?`(["mug", "cup"]),
+      },
+      options,
+    );
+    expect(seen.body.state).toEqual({
+      kitchen: "Home",
+      input: [expect.any(String), { label: "x" }],
+    });
+    expect([...seen.form!.keys()]).toHaveLength(2);
+    expect(seen.body.questions.mug.instructions).toBe("the mug in `input[0]`");
+    expect(seen.body.questions.kind.instructions).toBe(
+      "What is in `input[0]`, next to `input[1]`?",
+    );
+    expect(result.mug.box.top).toBe(0.25);
+    expectTypeOf(result.mug).toEqualTypeOf<BoxAnswer>();
+
+    // An image state goes first in `input`.
+    await ask(
+      photo,
+      { mug: ask.box`the mug in ${photo}`, q: ask.if`Is ${{ a: 1 }} shown?` },
+      options,
+    );
+    expect(seen.body.state.input).toEqual([expect.any(String), { a: 1 }]);
+    expect(seen.body.questions.mug.instructions).toBe("the mug in `input[0]`");
+  });
+
+  it.skipIf(live)("sends images inside the ask state", async () => {
+    const photo = new Uint8Array([1, 2, 3]);
+    const badge = new File([new Uint8Array([4])], "badge.jpg", { type: "image/jpeg" });
+    const { person, kind } = await ask(
+      { door: photo, frames: [photo, badge] },
+      {
+        person: "Is there a person in `door`?",
+        kind: ask.choice("Who is at `door`?", { staff: { badge }, guest: null }),
+      },
+      options,
+    );
+    const [p, b] = [...seen.form!.keys()].slice(1);
+    expect(seen.body.state).toEqual({ door: p, frames: [p, b] });
+    expect(seen.body.questions.kind.criteria).toEqual({ staff: { badge: b }, guest: null });
+    expect(await (seen.form!.get(b!) as Blob).text()).toBe("\x04");
+    expect(person.chance).toBe(0.9);
+    expectTypeOf(kind.choice).toEqualTypeOf<"staff" | "guest">();
   });
 
   it("validates limits before sending", async () => {

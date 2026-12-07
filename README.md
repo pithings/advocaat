@@ -59,6 +59,7 @@ Answers use the same keys as your questions. Mix any of these forms in one `ask`
 | Yes/no | String or `ask.chance` | `.chance` | `ask.if` → `boolean`    |
 | Option | `ask.choice`           | `.choice` | `ask.switch` → label    |
 | Rating | `ask.score`            | `.ratio`  |                         |
+| Where  | `ask.box`              | `.box`    |                         |
 
 The examples below reuse `ask` and `issue` from the quick start.
 
@@ -205,13 +206,42 @@ The duplicate check above sends this request:
 
 </details>
 
+## Images and Box
+
+> [!WARNING]
+> Experimental. TypeSafe calls images and Box questions "dreamer-ready": the format, answers, and limits can change between releases. They need Jev 1.13 or newer (Box: 1.14), and AI Gateway supports neither.
+
+Put a `Blob`, `File`, or `Uint8Array` with PNG or JPEG bytes anywhere text can go: the state, instructions, or criteria. Use `ask.box` to find where something is in an image:
+
+```ts
+const photo = await (await fetch("https://example.com/door.jpg")).blob();
+
+const mug = await ask.box`the coffee mug in ${photo}`;
+console.log(mug.box); // { top, bottom, left, right }, each 0...1
+
+const { person, where } = await ask(
+  { door: photo },
+  {
+    person: ask.if`Is there a person in \`door\`?`,
+    where: ask.box`the person in \`door\``,
+  },
+);
+```
+
+Returns `{ type: "box", box, confidence }`. `top` and `bottom` are fractions of the image height and `left` and `right` of its width, from the top-left corner. A Box always returns a box, even when the target is missing, so pair it with a yes/no question. `confidence` is 0...1, or `null` when the model gives none.
+
+- An image in a tag is sent like an object: once in `input`, with its slot as a path. Several tags that share an image send it once.
+- Each image is uploaded once as a file part in a `multipart/form-data` request, and a random reference stands for it in the JSON. The same `Blob` or array used twice is uploaded once, but each place it appears adds it to what the model reads.
+- Requests with images or a Box question send `TypeSafe-Danger-Zone-Images: true`. Multipart requests are not gzipped.
+- Sizes and formats are checked by the API, not the client: PNG or JPEG, up to 16 MiB each, 32 MiB per request.
+
 ## API reference
 
 ### `ask(state, questions, options?)`
 
 Sends all questions in one request and returns a promise of typed answers under the same keys.
 
-- **`state`**: the data to evaluate. Pass text, a JSON object or array, or `null`.
+- **`state`**: the data to evaluate. Pass text, a JSON object or array, an [image](#images-and-box), or `null`.
 - **`questions`**: an object with at least one named question. Use [strings and tags](#question-types) or [plain question objects](#plain-question-objects).
 - **`options`**: optional client and request settings, passed as the third argument.
 
@@ -272,6 +302,8 @@ const strictIf = ask.if({ threshold: 0.8 });
 const security = await strictIf`Does ${issue} describe a security vulnerability?`;
 ```
 
+`ask.box(options)` binds options the same way.
+
 Inside `ask`, set client options on `ask` itself; tags use the batch's settings. A threshold set with `ask.if({ threshold })` still applies to that question. `ask.if` and `ask.switch` are also exported as `askIf` and `askSwitch`.
 
 Tags are promise-like: awaiting them, passing them to `Promise.all`, or returning them from an async function sends a request. Awaiting the same tag again sends another request; it does not reuse an earlier answer.
@@ -301,7 +333,7 @@ const { kind } = await ask(issue, {
 
 ### Plain question objects
 
-For questions built as data, use `type: "noul"` for yes/no, `"choice"` for a choice, or `"score"` for a score:
+For questions built as data, use `type: "noul"` for yes/no, `"choice"` for a choice, `"score"` for a score, or `"box"` (no criteria) for a box:
 
 ```ts
 const { urgent } = await ask(issue, {

@@ -1,14 +1,19 @@
 // `ask(state, questions)`: tagged questions over the System One client. See IDEA.md.
 
 import {
+  box as boxQuestion,
   choice as choiceQuestion,
+  isImage,
   noul,
   score as scoreQuestion,
   typesafe,
+  type BoxAnswer,
+  type BoxQuestion,
   type ChoiceAnswer,
   type ChoiceCriteria,
   type ChoiceQuestion,
   type Entry,
+  type Image,
   type Json,
   type NoulQuestion,
   type Question,
@@ -40,7 +45,9 @@ export type Answer<Q extends AskQuestion> = Q extends IfQuestion
         ? ScoreAnswer<S> & { /** Score scaled to 0–1. */ readonly ratio: number }
         : Q extends ChoiceQuestion<infer C>
           ? ChoiceAnswer<C>
-          : never;
+          : Q extends BoxQuestion
+            ? BoxAnswer
+            : never;
 
 export type Answers<Q extends AskQuestions> = { readonly [K in keyof Q]: Answer<Q[K]> };
 
@@ -105,7 +112,7 @@ async function send<const Q extends AskQuestions>(
   const inputs: Json[] = [...new Set(tagged.flatMap(([, own]) => own.parts))];
   let merged = state;
   if (inputs.length > 0) {
-    if (merged === null || typeof merged !== "object" || Array.isArray(merged)) {
+    if (merged === null || typeof merged !== "object" || Array.isArray(merged) || isImage(merged)) {
       if (merged !== "" && merged !== null && !inputs.includes(merged)) inputs.unshift(merged);
       merged = {};
     }
@@ -130,7 +137,7 @@ async function send<const Q extends AskQuestions>(
         : a.type === "score"
           ? { ...a, ratio: a.score / ((wire[name] as ScoreQuestion).criteria.length - 1) }
           : typeof q === "object" && q.type === "switch"
-            ? a.choice
+            ? (a as ChoiceAnswer).choice
             : a;
   }
   return out as Answers<Q>;
@@ -140,8 +147,8 @@ type Strings = TemplateStringsArray;
 
 const isTag = (first: unknown): first is Strings => Array.isArray(first) && "raw" in first;
 
-/** An interpolated object or array. */
-type Part = Json[] | { [key: string]: Json };
+/** An interpolated object, array, or image. */
+type Part = Json[] | { [key: string]: Json } | Image;
 
 type Parsed = {
   /** Instructions as sent on its own: paths over its own parts only. */
@@ -155,7 +162,7 @@ type Parsed = {
 const paths = (inputs: Json[]) => (part: Part) =>
   inputs.length > 1 ? `\`input[${inputs.indexOf(part)}]\`` : "`input`";
 
-// Text values go into the question; objects and arrays are sent in the state and their slots become paths.
+// Text values go into the question; objects, arrays, and images are sent in the state and their slots become paths.
 function parse(strings: Strings, values: unknown[]): Parsed {
   const slots = values.map((value) =>
     typeof value === "object" && value !== null ? (value as Part) : String(value),
@@ -269,19 +276,35 @@ export function askIf(
   options: AskIfOptions,
 ): (strings: Strings, ...values: unknown[]) => Askable<IfQuestion>;
 export function askIf(first: Strings | AskIfOptions, ...values: unknown[]) {
-  return isTag(first)
-    ? ifQuestion({}, first, values)
-    : (strings: Strings, ...rest: unknown[]) => ifQuestion(first, strings, rest);
+  return bare(first, values, (instructions, options): IfQuestion => ({
+    type: "if",
+    instructions,
+    threshold: options.threshold ?? 0.5,
+  }));
 }
 
-function ifQuestion(options: AskIfOptions, strings: Strings, values: unknown[]) {
-  const parsed = parse(strings, values);
-  const q: IfQuestion = {
-    type: "if",
-    instructions: parsed.instructions,
-    threshold: options.threshold ?? 0.5,
+/** Finds one target in an image, e.g. ask.box`the mug in ${photo}`. Needs Jev 1.14. */
+export function box(strings: Strings, ...values: unknown[]): Askable<BoxQuestion>;
+export function box(
+  options: AskOptions,
+): (strings: Strings, ...values: unknown[]) => Askable<BoxQuestion>;
+export function box(first: Strings | AskOptions, ...values: unknown[]) {
+  return bare(first, values, boxQuestion);
+}
+
+// A tag without criteria: tag`...` alone, or tag(options)`...` bound to options.
+function bare<O extends AskOptions, Q extends Tagged>(
+  first: Strings | O,
+  values: unknown[],
+  build: (instructions: string, options: O) => Q,
+) {
+  const make = (options: O, strings: Strings, rest: unknown[]) => {
+    const parsed = parse(strings, rest);
+    return askable(build(parsed.instructions, options), parsed, options);
   };
-  return askable(q, parsed, options);
+  return isTag(first)
+    ? make({} as O, first, values)
+    : (strings: Strings, ...rest: unknown[]) => make(first, strings, rest);
 }
 
 // Built pure so bundlers can drop the tags when only the client is imported.
@@ -290,6 +313,7 @@ export const ask = /* @__PURE__ */ Object.assign(send, {
   choice,
   score,
   chance,
+  box,
   if: askIf,
   switch: askSwitch,
 });
